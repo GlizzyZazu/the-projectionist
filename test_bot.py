@@ -19,7 +19,8 @@ class Foundation(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(client.intents.guilds)
         self.assertFalse(client.intents.message_content)
         self.assertEqual({c.name for c in client.tree.get_commands(guild=client.server)},
-                         {"ping", "movie", "configure", "settings"})
+                         {"ping", "movie", "configure", "settings", "withdraw", "nominations", "clear-nominations",
+                          "start-vote", "end-vote", "cancel-vote", "vote-status", "schedule", "upcoming", "reschedule", "cancel-screening", "attendance", "history", "rate", "review", "ratings", "my-stats", "top-movies", "achievements", "streak", "leaderboard", "recommend", "trivia"})
         i = MagicMock(client=client, guild_id=123, response=AsyncMock(), followup=AsyncMock())
         await bot.ping.callback(i)
         i.response.send_message.assert_awaited_once()

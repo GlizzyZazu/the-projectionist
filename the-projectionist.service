@@ -1,0 +1,16 @@
+[Unit]
+Description=The Projectionist Discord bot
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/the-projectionist
+ExecStart=%h/Projects/the-projectionist/.venv/bin/python -u bot.py
+Restart=on-failure
+RestartSec=30
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

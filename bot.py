@@ -8,6 +8,11 @@ from discord import app_commands
 from dotenv import load_dotenv
 
 import storage
+import nominations as picks
+import voting
+import community
+import archives as library
+import screenings as shows
 
 
 class Projectionist(discord.Client):
@@ -16,12 +21,20 @@ class Projectionist(discord.Client):
         self.server = discord.Object(id=guild_id)
         self.tmdb = tmdb
         self.tree = app_commands.CommandTree(self)
-        for command in (ping, configure, settings, movie):
+        for command in (ping, configure, settings, movie, picks.nominations, picks.withdraw, picks.clear,
+                        voting.start, voting.end, voting.cancel, voting.status,
+                        shows.schedule, shows.listing, shows.reschedule, shows.cancel, shows.attendance,
+                        library.history, library.rate, library.review, library.ratings, library.stats, library.top,
+                        community.achievements, community.streak, community.leaderboard,
+                        community.recommend, community.trivia):
             self.tree.add_command(command, guild=self.server)
 
     async def setup_hook(self):
         storage.channel(self.server.id)
         commands = await self.tree.sync(guild=self.server)
+        voting.install(self)
+        shows.install(self)
+        library.install(self)
         print(f"Synced {len(commands)} commands to {self.server.id}")
 
     async def on_ready(self):
@@ -33,14 +46,43 @@ async def ping(interaction: discord.Interaction):
     await interaction.response.send_message("🎬 Projector online. The Midnight Reel is ready.", ephemeral=True)
 
 
-@app_commands.command(description="Save the movie night channel for future screenings")
+@app_commands.command(description="Set the movie night channel, nominations channel, or both")
 @app_commands.default_permissions(manage_guild=True)
-async def configure(interaction: discord.Interaction, channel: discord.TextChannel):
+@app_commands.describe(channel="Movie night announcements", nominations="Public movie nominations")
+async def configure(interaction: discord.Interaction, channel: discord.TextChannel | None = None,
+                    nominations: discord.TextChannel | None = None,
+                    theatre: discord.VoiceChannel | None = None, movie_role: discord.Role | None = None,
+                    archives: discord.TextChannel | None = None):
     if not interaction.permissions.manage_guild:
         await interaction.response.send_message("Manage Server is required.", ephemeral=True)
         return
-    storage.channel(interaction.guild_id, channel.id)
-    await interaction.response.send_message(f"Saved {channel.mention} for movie nights.", ephemeral=True)
+    messages = []
+    if movie_role and (movie_role.is_default() or movie_role.managed):
+        await interaction.response.send_message("Choose a regular Movie Night role.", ephemeral=True)
+        return
+    if archives:
+        permissions = archives.permissions_for(interaction.guild.me)
+        if not (permissions.view_channel and permissions.send_messages and permissions.embed_links):
+            return await interaction.response.send_message("I need View Channel, Send Messages and Embed Links in the archives.", ephemeral=True)
+        shows.update(interaction.guild_id, archives=archives.id)
+        messages.append(f"Saved {archives.mention} for finished screenings.")
+    if nominations:
+        perms = nominations.permissions_for(interaction.guild.me)
+        if not (perms.view_channel and perms.send_messages and perms.embed_links):
+            await interaction.response.send_message("I need View Channel, Send Messages and Embed Links there.", ephemeral=True)
+            return
+        picks.channel(interaction.guild_id, nominations.id)
+        messages.append(f"Saved {nominations.mention} for nominations.")
+    if theatre:
+        shows.update(interaction.guild_id, voice=theatre.id)
+        messages.append(f"Saved {theatre.mention} for screenings.")
+    if movie_role:
+        shows.update(interaction.guild_id, role=movie_role.id)
+        messages.append(f"Saved {movie_role.mention} for notifications.")
+    if channel:
+        storage.channel(interaction.guild_id, channel.id)
+        messages.append(f"Saved {channel.mention} for movie nights.")
+    await interaction.response.send_message(" ".join(messages) or "Select a channel or role.", ephemeral=True)
 
 
 @configure.error
@@ -58,8 +100,17 @@ async def configure_error(interaction: discord.Interaction, error: app_commands.
 async def settings(interaction: discord.Interaction):
     saved = storage.channel(interaction.guild_id)
     target = f"<#{saved}>" if saved else "Not set"
+    room = picks.channel(interaction.guild_id)
+    destination = f"<#{room}>" if room else "Not set"
+    extra = ""
+    if interaction.guild:
+        info = shows.read(interaction.guild_id)
+        voice, role = shows.location(interaction.guild,info)
+        extra = f"\nTheatre • {voice.mention if voice else 'Not set'}\nMovie Night • {role.mention if role else 'Not set'}"
+        extra += "\nArchives • " + (f"<#{info['archives']}>" if info.get("archives") else "Not set")
+        extra += "\nLatest winner • " + info.get("winner",{}).get("title","Not saved yet")
     state = "Token configured" if interaction.client.tmdb else "Not configured"
-    await interaction.response.send_message(f"Movie nights • {target}\nTMDB • {state}", ephemeral=True)
+    await interaction.response.send_message(f"Movie nights • {target}\nNominations • {destination} (3 per member)\nTMDB • {state}{extra}", ephemeral=True)
 
 
 @app_commands.command(description="Search TMDB by title and select a movie by year")
@@ -77,6 +128,7 @@ async def movie(interaction: discord.Interaction, title: app_commands.Range[str,
             await interaction.followup.send("No match. Try another title.", ephemeral=True)
             return
         card, view = cards.render(film)
+        picks.attach(view, film)
     except cards.ERRORS:
         await interaction.followup.send("TMDB lookup failed. Check the read token or retry later.", ephemeral=True)
         return
