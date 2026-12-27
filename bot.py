@@ -1,7 +1,8 @@
 import os
 from pathlib import Path
 
-import aiohttp
+import asyncio
+import cards
 import discord
 from discord import app_commands
 from dotenv import load_dotenv
@@ -61,35 +62,36 @@ async def settings(interaction: discord.Interaction):
     await interaction.response.send_message(f"Movie nights • {target}\nTMDB • {state}", ephemeral=True)
 
 
-@app_commands.command(description="Look up the first matching movie on TMDB")
+@app_commands.command(description="Search TMDB by title and select a movie by year")
 async def movie(interaction: discord.Interaction, title: app_commands.Range[str, 1, 120]):
     token = interaction.client.tmdb
     if not token or not title.strip():
         await interaction.response.send_message("Enter a title." if token else "TMDB is not configured yet.", ephemeral=True)
         return
+
+
     await interaction.response.defer(ephemeral=True)
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
-            async with session.get("https://api.themoviedb.org/3/search/movie",
-                                   params={"query": title.strip(), "include_adult": "false"},
-                                   headers={"Authorization": f"Bearer {token}"}) as response:
-                response.raise_for_status()
-                results = (await response.json())["results"]
-        if not results:
-            await interaction.followup.send("No match. Try a different title.", ephemeral=True)
+        film = await cards.lookup(token, title.strip())
+        if not film:
+            await interaction.followup.send("No match. Try another title.", ephemeral=True)
             return
-        film = results[0]
-        year = film["release_date"][:4] if film.get("release_date") else "Year unknown"
-        card = discord.Embed(title=f"{film['title']} ({year})"[:256], color=0xBBA6F8,
-                             url=f"https://www.themoviedb.org/movie/{film['id']}",
-                             description=(film.get("overview") or "No synopsis available.")[:4000])
-        if film.get("poster_path"):
-            card.set_thumbnail(url="https://image.tmdb.org/t/p/w342" + film["poster_path"])
-        card.set_footer(text="This product uses the TMDB API but is not endorsed or certified by TMDB.")
-    except (aiohttp.ClientError, TimeoutError, ValueError, KeyError, TypeError):
-        await interaction.followup.send("TMDB lookup failed. Check the read token or try again later.", ephemeral=True)
+        card, view = cards.render(film)
+    except cards.ERRORS:
+        await interaction.followup.send("TMDB lookup failed. Check the read token or retry later.", ephemeral=True)
         return
-    await interaction.followup.send(embed=card, ephemeral=True)
+    await interaction.followup.send(embed=card, view=view, ephemeral=True)
+
+
+@movie.autocomplete("title")
+async def suggest(interaction: discord.Interaction, current: str):
+    if not interaction.client.tmdb or len(current.strip()) < 2:
+        return []
+    try:
+        films = await asyncio.wait_for(cards.search(interaction.client.tmdb, current.strip()), 1.8)
+        return [app_commands.Choice(name=cards.label(f), value=f"tmdb:{f['id']}") for f in films[:10]]
+    except cards.ERRORS:
+        return []
 
 
 if __name__ == "__main__":
